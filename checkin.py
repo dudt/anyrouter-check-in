@@ -401,6 +401,13 @@ def refresh_access_token(client, account_name: str, provider_config) -> str | No
 		response = client.post(refresh_url, headers=headers, timeout=30)
 		print(f'[RESPONSE] {account_name}: Refresh response status code {response.status_code}')
 		if response.status_code != 200:
+			try:
+				payload = response.json()
+				message = payload.get('message') or payload.get('message_key') or ''
+				if message:
+					print(f'[WARN] {account_name}: Refresh rejected - {message}')
+			except Exception:
+				pass
 			return None
 		payload = response.json()
 		data = payload.get('data')
@@ -593,18 +600,46 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 		state_key = token_state_key(account.provider, account_name)
 		if provider_config.auth_mode == 'new-api':
 			stored_refresh = (load_token_state().get(state_key) or {}).get('new_api_refresh')
-			if stored_refresh:
-				user_cookies['new_api_refresh'] = stored_refresh
-			resolved_state_key = state_key
-		all_cookies = await prepare_cookies(account_name, provider_config, user_cookies)
-		auth_method = 'session cookies'
+			config_refresh = user_cookies.get('new_api_refresh')
+			candidates = []
+			for candidate in (stored_refresh, config_refresh):
+				if candidate and candidate not in candidates:
+					candidates.append(candidate)
+			if not candidates:
+				print(
+					f'[FAILED] {account_name}: 新版 New API 已不再接受 session cookie。'
+					'请改用 email/password，或从浏览器复制 new_api_refresh cookie。'
+				)
+				return False, None, None
 
-		if provider_config.auth_mode == 'new-api' and not user_cookies.get('new_api_refresh'):
+			waf_cookies = await prepare_cookies(account_name, provider_config, {})
+			if waf_cookies is None:
+				return False, None, None
+
+			print(f'[AUTH] {account_name}: Using auth method -> new_api_refresh cookie')
+			for index, refresh_token in enumerate(candidates, 1):
+				print(f'[INFO] {account_name}: Trying new_api_refresh credential {index}/{len(candidates)}')
+				all_cookies = {**waf_cookies, 'new_api_refresh': refresh_token}
+				result = run_check_in_requests(
+					all_cookies,
+					account,
+					account_name,
+					provider_config,
+					token_state_key=state_key,
+					use_proxy=provider_config.use_proxy,
+				)
+				if result[0]:
+					return result
+				print(f'[WARN] {account_name}: new_api_refresh credential {index}/{len(candidates)} failed')
+
 			print(
-				f'[FAILED] {account_name}: 新版 New API 已不再接受 session cookie。'
-				'请改用 email/password，或从浏览器复制 new_api_refresh cookie。'
+				f'[FAILED] {account_name}: 所有 new_api_refresh 凭据均无效。'
+				'请在浏览器重新登录后复制最新的 new_api_refresh，并更新 ANYROUTER_ACCOUNTS。'
 			)
 			return False, None, None
+
+		all_cookies = await prepare_cookies(account_name, provider_config, user_cookies)
+		auth_method = 'session cookies'
 
 	if all_cookies is None:
 		return False, None, None

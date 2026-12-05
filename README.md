@@ -91,6 +91,8 @@
 
 脚本会把新版登录产生的 `new_api_refresh` 保存到 `.checkin_state.json`（workflow 已加入缓存），后续运行优先复用登录会话，避免频繁创建新会话；该文件已在 `.gitignore` 中忽略。
 
+注意：`new_api_refresh` 是单会话轮换 token，脚本使用后会刷新并轮换它，原浏览器里的同一会话可能会掉登录。建议用独立浏览器配置/无痕窗口登录后复制该 cookie，或给账号设置密码后使用 `email` + `password`。
+
 ### 5. 启用 GitHub Actions
 
 1. 在你的仓库中，点击 "Actions" 选项卡
