@@ -483,36 +483,30 @@ def execute_check_in(client, account_name: str, provider_config, headers: dict):
 
 
 def format_check_in_notification(detail: dict) -> str:
-	"""格式化签到通知消息"""
-	lines = [
-		f'[CHECK-IN] {detail["name"]}',
-		'  ━━━━━━━━━━━━━━━━━━━━',
-		'  签到前',
-		f'     余额: ${detail["before_quota"]:.2f}  |  累计消耗: ${detail["before_used"]:.2f}',
-		'  签到后',
-		f'     余额: ${detail["after_quota"]:.2f}  |  累计消耗: ${detail["after_used"]:.2f}',
-	]
+	"""格式化签到通知消息（中文、精简、带状态表情）。"""
+	name = detail['name']
+	has_reward = detail['check_in_reward'] > 0
+	has_usage = detail['usage_increase'] > 0
 
-	has_reward = detail['check_in_reward'] != 0
-	has_usage = detail['usage_increase'] != 0
-
-	if has_reward or has_usage:
-		lines.append('  ━━━━━━━━━━━━━━━━━━━━')
-
-		if not has_reward and has_usage:
-			lines.append('  今日已签到（期间有使用）')
-
-		if has_reward:
-			lines.append(f'  签到获得: +${detail["check_in_reward"]:.2f}')
-
-		if has_usage:
-			lines.append(f'  期间消耗: ${detail["usage_increase"]:.2f}')
-
-		if detail['balance_change'] != 0:
-			change_symbol = '+' if detail['balance_change'] > 0 else ''
-			lines.append(f'  余额变化: {change_symbol}${detail["balance_change"]:.2f}')
+	if has_reward:
+		status_text = '签到成功'
+	elif has_usage:
+		status_text = '今日已签到（期间有使用）'
 	else:
-		lines.extend(['  ━━━━━━━━━━━━━━━━━━━━', '  今日已签到，无变化'])
+		status_text = '今日已签到'
+
+	lines = [
+		f'✅ {name}｜{status_text}',
+		f'💰 余额：${detail["after_quota"]:.2f}',
+		f'📊 累计消耗：${detail["after_used"]:.2f}',
+	]
+	if has_reward:
+		lines.insert(1, f'🎁 签到奖励：+${detail["check_in_reward"]:.2f}')
+	if has_usage:
+		lines.append(f'📉 期间消耗：${detail["usage_increase"]:.2f}')
+	if detail['balance_change'] != 0 and (has_usage or not has_reward):
+		change_symbol = '+' if detail['balance_change'] > 0 else ''
+		lines.append(f'📈 余额变化：{change_symbol}${detail["balance_change"]:.2f}')
 
 	return '\n'.join(lines)
 
@@ -767,7 +761,11 @@ async def main():
 	if not accounts:
 		error_msg = '[FAILED] Unable to load account configuration, program exits'
 		print(error_msg)
-		notify.push_message('AnyRouter Check-in Alert', error_msg, msg_type='text')
+		notify.push_message(
+			'AnyRouter 签到｜❌ 配置错误',
+			'❌ 账号配置加载失败\n请检查 ANYROUTER_ACCOUNTS 是否为合法的 JSON 数组格式。',
+			msg_type='text',
+		)
 		sys.exit(1)
 
 	print(f'[INFO] Found {len(accounts)} account configurations')
@@ -829,19 +827,19 @@ async def main():
 
 			if should_notify_this_account:
 				account_name = account.get_display_name(i)
-				status = '[SUCCESS]' if success else '[FAIL]'
-				account_result = f'{status} {account_name}'
+				account_result = f'❌ {account_name}｜签到失败'
 				if user_info_after and user_info_after.get('success'):
-					account_result += f'\n{user_info_after["display"]}'
+					account_result += f'\n💰 余额：${user_info_after["quota"]:.2f}'
+					account_result += f'\n📊 累计消耗：${user_info_after["used_quota"]:.2f}'
 				elif user_info_after:
-					account_result += f'\n{user_info_after.get("error", "Unknown error")}'
+					account_result += f'\n💡 原因：{user_info_after.get("error", "未知错误")}'
 				notification_content.append(account_result)
 
 		except Exception as e:
 			account_name = account.get_display_name(i)
 			print(f'[FAILED] {account_name} processing exception: {e}')
 			need_notify = True
-			notification_content.append(f'[FAIL] {account_name} exception: {str(e)[:50]}...')
+			notification_content.append(f'❌ {account_name}｜处理异常：{str(e)[:50]}...')
 
 	current_balance_hash = generate_balance_hash(current_balances) if current_balances else None
 	if current_balance_hash:
@@ -871,35 +869,38 @@ async def main():
 
 	if need_notify and notification_content:
 		summary = [
-			'[STATS] Check-in result statistics:',
-			f'[SUCCESS] Success: {success_count}/{total_count}',
-			f'[FAIL] Failed: {total_count - success_count}/{total_count}',
+			'📊 签到汇总',
+			f'✅ 成功：{success_count}/{total_count}',
+			f'❌ 失败：{total_count - success_count}/{total_count}',
 		]
 
 		if success_count == total_count:
-			summary.append('[SUCCESS] All accounts check-in successful!')
+			summary.append('🎉 全部账号签到成功')
+			notify_title = f'AnyRouter 签到｜✅ {success_count}/{total_count} 成功'
 		elif success_count > 0:
-			summary.append('[WARN] Some accounts check-in successful')
+			summary.append('⚠️ 部分账号签到失败')
+			notify_title = f'AnyRouter 签到｜⚠️ {success_count}/{total_count} 成功'
 		else:
-			summary.append('[ERROR] All accounts check-in failed')
+			summary.append('❌ 全部账号签到失败')
+			notify_title = f'AnyRouter 签到｜❌ {success_count}/{total_count} 成功'
 
-		time_info = f'[TIME] Execution time: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}'
+		time_info = f'🕒 {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}'
 
 		notify_content = '\n\n'.join([time_info, '\n'.join(notification_content), '\n'.join(summary)])
 		screenshot_paths = take_pending_screenshots() if is_debug_enabled() else []
 		if screenshot_paths:
 			github_run_id = os.getenv('GITHUB_RUN_ID', '').strip()
 			github_repo = os.getenv('GITHUB_REPOSITORY', '').strip()
-			screenshot_hint = f'[SCREENSHOT] {len(screenshot_paths)} debug screenshot(s) saved'
+			screenshot_hint = f'📸 调试截图已保存 {len(screenshot_paths)} 张'
 			if github_run_id and github_repo:
 				run_url = f'https://github.com/{github_repo}/actions/runs/{github_run_id}'
-				screenshot_hint += f'. Download artifact `checkin-screenshots-{github_run_id}` from: {run_url}'
+				screenshot_hint += f'，可从 Actions 运行记录下载 `checkin-screenshots-{github_run_id}`：{run_url}'
 			else:
-				screenshot_hint += ' to `checkin_screenshots/`'
+				screenshot_hint += '，目录：`checkin_screenshots/`'
 			notify_content += f'\n\n{screenshot_hint}'
 
 		print(notify_content)
-		notify.push_message('AnyRouter Check-in Alert', notify_content, msg_type='text')
+		notify.push_message(notify_title, notify_content, msg_type='text')
 		print('[NOTIFY] Notification sent due to failures or balance changes')
 	else:
 		print('[INFO] All accounts successful and no balance changes detected, notification skipped')
