@@ -12,6 +12,19 @@ def test_builtin_provider_profile_persistence_defaults(monkeypatch):
 	assert config.providers['agentrouter'].persist_profile is False
 
 
+def test_anyrouter_uses_new_api_auth_defaults(monkeypatch):
+	monkeypatch.delenv('PROVIDERS', raising=False)
+
+	config = AppConfig.load_from_env()
+	provider = config.providers['anyrouter']
+
+	assert provider.auth_mode == 'new-api'
+	assert provider.login_path == '/sign-in'
+	assert provider.sign_in_path == '/api/user/checkin'
+	assert provider.login_api_path == '/api/user/login'
+	assert provider.refresh_path == '/api/user/auth/refresh'
+
+
 def test_provider_profile_persistence_can_override_builtin(monkeypatch):
 	monkeypatch.setenv(
 		'PROVIDERS',

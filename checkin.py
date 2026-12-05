@@ -41,6 +41,51 @@ from utils.proxy import get_playwright_proxy, get_proxy_server
 load_dotenv()
 
 BALANCE_HASH_FILE = 'balance_hash.txt'
+TOKEN_STATE_FILE = os.getenv('CHECKIN_TOKEN_STATE_FILE', '.checkin_state.json')
+
+
+def load_token_state():
+	"""加载新版 New API 的 refresh token 状态。"""
+	try:
+		if os.path.exists(TOKEN_STATE_FILE):
+			with open(TOKEN_STATE_FILE, 'r', encoding='utf-8') as f:
+				data = json.load(f)
+				return data if isinstance(data, dict) else {}
+	except Exception:  # nosec B110
+		pass
+	return {}
+
+
+def save_token_state(state: dict):
+	"""保存新版 New API 的 refresh token 状态。"""
+	try:
+		with open(TOKEN_STATE_FILE, 'w', encoding='utf-8') as f:
+			json.dump(state, f, ensure_ascii=False, indent=2)
+	except Exception as e:
+		print(f'Warning: Failed to save token state: {e}')
+
+
+def token_state_key(provider: str, account_name: str) -> str:
+	return f'{provider}:{account_name}'
+
+
+def save_refresh_cookie(state_key: str, cookies: dict):
+	"""保存登录响应中的 new_api_refresh cookie，供后续运行复用会话。"""
+	refresh = cookies.get('new_api_refresh') if isinstance(cookies, dict) else None
+	if not refresh:
+		return
+	state = load_token_state()
+	state[state_key] = {'new_api_refresh': refresh}
+	save_token_state(state)
+
+
+def _refresh_cookie_from_client(client) -> str | None:
+	"""从 httpx cookie jar 中取最新的 new_api_refresh 值。"""
+	candidates = [cookie for cookie in client.cookies.jar if cookie.name == 'new_api_refresh']
+	if not candidates:
+		return None
+	preferred = next((cookie for cookie in reversed(candidates) if cookie.path == '/api/user/auth'), None)
+	return (preferred or candidates[-1]).value
 
 
 def load_balance_hash():
@@ -201,7 +246,11 @@ async def login_with_credentials(
 		else:
 			print(f'[INFO] {account_name}: Browser profile already logged in')
 
-		console_url = f'{provider_config.domain}/console'
+		console_url = (
+			f'{provider_config.domain}/dashboard'
+			if provider_config.auth_mode == 'new-api'
+			else f'{provider_config.domain}/console'
+		)
 		user_profile = await verify_browser_login(page, console_url, timeout_ms)
 		if not user_profile:
 			cookies = await context.cookies()
@@ -250,10 +299,121 @@ def get_user_info(client, headers, user_info_url: str):
 					'quota': quota,
 					'used_quota': used_quota,
 					'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
+					'data': user_data,
 				}
 		return {'success': False, 'error': f'Failed to get user info: HTTP {response.status_code}'}
 	except Exception as e:
 		return {'success': False, 'error': f'Failed to get user info: {str(e)[:50]}...'}
+
+
+def _new_api_headers(provider_config, access_token: str | None = None) -> dict:
+	"""新版 New API 面板请求头。
+
+	新版面板的 /api/user/* 只认 Authorization: Bearer <access_token>，
+	不再接受旧的 session cookie；new-api-user 头在该版本中也已不再使用。
+	"""
+	headers = {
+		'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
+		'Accept': 'application/json, text/plain, */*',
+		'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+		'Accept-Encoding': 'gzip, deflate, br, zstd',
+		'Referer': f'{provider_config.domain}{provider_config.login_path}',
+		'Origin': provider_config.domain,
+		'Connection': 'keep-alive',
+		'Sec-Fetch-Dest': 'empty',
+		'Sec-Fetch-Mode': 'cors',
+		'Sec-Fetch-Site': 'same-origin',
+		'Content-Type': 'application/json',
+		'X-Requested-With': 'XMLHttpRequest',
+	}
+	if access_token:
+		headers['Authorization'] = f'Bearer {access_token}'
+	return headers
+
+
+def login_with_password_http(
+	account_name: str,
+	provider_config,
+	base_cookies: dict,
+	email: str,
+	password: str,
+) -> dict | None:
+	"""使用新版 New API 的 /api/user/login 直接登录，返回 access_token 与 cookies。"""
+	login_url = f'{provider_config.domain}{provider_config.login_api_path}'
+	headers = _new_api_headers(provider_config)
+	headers.pop('Authorization', None)
+
+	print(f'[NETWORK] {account_name}: Logging in via {provider_config.login_api_path}')
+
+	try:
+		with httpx.Client(http2=True, timeout=30.0, cookies=base_cookies) as client:
+			response = client.post(
+				login_url,
+				json={'username': email, 'password': password},
+				headers=headers,
+				timeout=30,
+			)
+			print(f'[RESPONSE] {account_name}: Login response status code {response.status_code}')
+
+			if response.status_code != 200:
+				print(f'[FAILED] {account_name}: Login failed - HTTP {response.status_code}')
+				return None
+
+			try:
+				payload = response.json()
+			except Exception:
+				print(f'[FAILED] {account_name}: Login failed - invalid response format')
+				return None
+
+			data = payload.get('data')
+			if not isinstance(data, dict):
+				data = {}
+			access_token = data.get('access_token')
+			if payload.get('success') and access_token:
+				user = data.get('user') or {}
+				user_id = user.get('id')
+				print(f'[SUCCESS] {account_name}: Login successful, got access token')
+				return {
+					'access_token': access_token,
+					'user': user,
+					'cookies': {cookie.name: cookie.value for cookie in client.cookies.jar},
+					'api_user': str(user_id) if user_id is not None else None,
+				}
+
+			message = payload.get('message') or payload.get('message_key') or 'Unknown error'
+			if isinstance(data, dict) and (data.get('challenge') or data.get('require_verification')):
+				message = 'login requires additional verification (2FA/passkey)'
+			print(f'[FAILED] {account_name}: Login failed - {message}')
+			return None
+	except Exception as e:
+		print(f'[FAILED] {account_name}: Login error - {str(e)[:80]}')
+		return None
+
+
+def refresh_access_token(client, account_name: str, provider_config) -> str | None:
+	"""用 new_api_refresh cookie 刷新新版 New API 的 access token。"""
+	refresh_url = f'{provider_config.domain}{provider_config.refresh_path}'
+	headers = _new_api_headers(provider_config)
+	headers.pop('Authorization', None)
+
+	print(f'[NETWORK] {account_name}: Refreshing access token via {provider_config.refresh_path}')
+	try:
+		response = client.post(refresh_url, headers=headers, timeout=30)
+		print(f'[RESPONSE] {account_name}: Refresh response status code {response.status_code}')
+		if response.status_code != 200:
+			return None
+		payload = response.json()
+		data = payload.get('data')
+		if not isinstance(data, dict):
+			data = {}
+		token = data.get('access_token')
+		if payload.get('success') and isinstance(token, str) and token:
+			print(f'[SUCCESS] {account_name}: Access token refreshed')
+			return token
+		return None
+	except Exception as e:
+		print(f'[FAILED] {account_name}: Refresh token error - {str(e)[:80]}')
+		return None
 
 
 async def prepare_cookies(account_name: str, provider_config, user_cookies: dict) -> dict | None:
@@ -365,33 +525,88 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 	# 邮箱密码优先
 	all_cookies = None
 	resolved_api_user: str | None = None
+	resolved_access_token: str | None = None
+	resolved_state_key: str | None = None
 	auth_method = None
 	if account.has_login_credentials():
-		print(f'[INFO] {account_name}: Attempting email/password login (priority)...')
 		assert account.email is not None and account.password is not None
-		login_result = await login_with_credentials(
-			account_name,
-			provider_config,
-			account.provider,
-			account.email,
-			account.password,
-		)
-		if login_result:
-			all_cookies = login_result.cookies
-			resolved_api_user = login_result.api_user
-			auth_method = 'email/password'
+		if provider_config.auth_mode == 'new-api':
+			state_key = token_state_key(account.provider, account_name)
+			stored_refresh = (load_token_state().get(state_key) or {}).get('new_api_refresh')
+			if stored_refresh:
+				print(f'[INFO] {account_name}: Reusing stored new-api login session')
+				all_cookies = await prepare_cookies(account_name, provider_config, {'new_api_refresh': stored_refresh})
+				if all_cookies is None:
+					return False, None, None
+				result = run_check_in_requests(
+					all_cookies,
+					account,
+					account_name,
+					provider_config,
+					token_state_key=state_key,
+					use_proxy=provider_config.use_proxy,
+				)
+				if result[0]:
+					return result
+				print(f'[WARN] {account_name}: Stored login session failed, falling back to email/password login')
+
+			print(f'[INFO] {account_name}: Attempting email/password login via API (priority)...')
+			waf_cookies = await prepare_cookies(account_name, provider_config, {})
+			if waf_cookies is None:
+				return False, None, None
+			api_login_result = login_with_password_http(
+				account_name,
+				provider_config,
+				waf_cookies,
+				account.email,
+				account.password,
+			)
+			if not api_login_result:
+				print(f'[FAILED] {account_name}: Email/password API login failed')
+				return False, None, None
+			all_cookies = api_login_result['cookies']
+			save_refresh_cookie(state_key, all_cookies)
+			resolved_access_token = api_login_result['access_token']
+			resolved_api_user = api_login_result.get('api_user')
+			auth_method = 'email/password (new-api)'
 		else:
-			print(f'[FAILED] {account_name}: Email/password login failed, will not use stale session cookies')
-			return False, None, None
+			print(f'[INFO] {account_name}: Attempting email/password login (priority)...')
+			browser_login_result = await login_with_credentials(
+				account_name,
+				provider_config,
+				account.provider,
+				account.email,
+				account.password,
+			)
+			if browser_login_result:
+				all_cookies = browser_login_result.cookies
+				resolved_api_user = browser_login_result.api_user
+				auth_method = 'email/password'
+			else:
+				print(f'[FAILED] {account_name}: Email/password login failed, will not use stale session cookies')
+				return False, None, None
 	else:
 		user_cookies = parse_cookies(account.cookies)
 		if not user_cookies:
 			print(f'[FAILED] {account_name}: Invalid configuration format')
 			return False, None, None
+		state_key = token_state_key(account.provider, account_name)
+		if provider_config.auth_mode == 'new-api':
+			stored_refresh = (load_token_state().get(state_key) or {}).get('new_api_refresh')
+			if stored_refresh:
+				user_cookies['new_api_refresh'] = stored_refresh
+			resolved_state_key = state_key
 		all_cookies = await prepare_cookies(account_name, provider_config, user_cookies)
 		auth_method = 'session cookies'
 
-	if not all_cookies:
+		if provider_config.auth_mode == 'new-api' and not user_cookies.get('new_api_refresh'):
+			print(
+				f'[FAILED] {account_name}: 新版 New API 已不再接受 session cookie。'
+				'请改用 email/password，或从浏览器复制 new_api_refresh cookie。'
+			)
+			return False, None, None
+
+	if all_cookies is None:
 		return False, None, None
 
 	print(f'[AUTH] {account_name}: Using auth method -> {auth_method}')
@@ -402,6 +617,8 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 		account_name,
 		provider_config,
 		api_user_override=resolved_api_user,
+		access_token=resolved_access_token,
+		token_state_key=resolved_state_key,
 		use_proxy=provider_config.use_proxy,
 	)
 
@@ -413,6 +630,8 @@ def run_check_in_requests(
 	provider_config,
 	*,
 	api_user_override: str | None = None,
+	access_token: str | None = None,
+	token_state_key: str | None = None,
 	use_proxy: bool = False,
 ) -> tuple[bool, dict | None, dict | None]:
 	"""执行 HTTP 签到请求（同步，避免在 async 上下文中使用阻塞 httpx）。"""
@@ -431,22 +650,36 @@ def run_check_in_requests(
 		with httpx.Client(**client_kwargs) as client:
 			client.cookies.update(all_cookies)
 
-			headers = {
-				'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
-				'Accept': 'application/json, text/plain, */*',
-				'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-				'Accept-Encoding': 'gzip, deflate, br, zstd',
-				'Referer': provider_config.domain,
-				'Origin': provider_config.domain,
-				'Connection': 'keep-alive',
-				'Sec-Fetch-Dest': 'empty',
-				'Sec-Fetch-Mode': 'cors',
-				'Sec-Fetch-Site': 'same-origin',
-			}
+			if provider_config.auth_mode == 'new-api':
+				if not access_token:
+					access_token = refresh_access_token(client, account_name, provider_config)
+					if not access_token:
+						print(f'[FAILED] {account_name}: Unable to obtain new-api access token')
+						return False, None, None
+					if token_state_key:
+						new_refresh = _refresh_cookie_from_client(client)
+						if new_refresh:
+							state = load_token_state()
+							state[token_state_key] = {'new_api_refresh': new_refresh}
+							save_token_state(state)
+				headers = _new_api_headers(provider_config, access_token)
+			else:
+				headers = {
+					'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
+					'Accept': 'application/json, text/plain, */*',
+					'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+					'Accept-Encoding': 'gzip, deflate, br, zstd',
+					'Referer': provider_config.domain,
+					'Origin': provider_config.domain,
+					'Connection': 'keep-alive',
+					'Sec-Fetch-Dest': 'empty',
+					'Sec-Fetch-Mode': 'cors',
+					'Sec-Fetch-Site': 'same-origin',
+				}
 
-			api_user = api_user_override or account.api_user
-			if api_user:
-				headers[provider_config.api_user_key] = api_user
+				api_user = api_user_override or account.api_user
+				if api_user:
+					headers[provider_config.api_user_key] = api_user
 
 			user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
 			user_info_before = get_user_info(client, headers, user_info_url)

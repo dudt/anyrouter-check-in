@@ -30,23 +30,14 @@
 
 ### 2. 获取账号信息
 
-对于每个需要签到的账号，你需要获取：(可借助 [在线 Secrets 配置生成器](https://millylee.github.io/anyrouter-check-in/))
+新版 AnyRouter（New API v1.0+）已经改为 access token 登录，旧的 `session` cookie 不再有效。推荐直接使用邮箱密码登录（脚本会自动调用新版登录接口），或复制新版 `new_api_refresh` cookie。
 
-1. **Cookies**: 用于身份验证
-2. **API User**: 用于请求头的 new-api-user 参数（自己配置其它平台时该值需要注意匹配）
+对于每个需要签到的账号，你需要获取其中一种凭据：
 
-#### 获取 Cookies：
+1. **邮箱 + 密码**（推荐）：直接填写 `email` 和 `password`，脚本自动登录并获取 access token
+2. **new_api_refresh cookie**：在浏览器登录 anyrouter.top 后，打开开发者工具 (F12) → Application/存储 → Cookies，复制 `new_api_refresh` 的值
 
-1. 打开浏览器，访问 https://anyrouter.top/
-2. 登录你的账户
-3. 打开开发者工具 (F12)
-4. 切换到 "Application" 或 "存储" 选项卡
-5. 找到 "Cookies" 选项
-6. 复制所有 cookies
-
-#### 获取 API User：
-
-按照下方图片教程操作获得。
+> 旧版配置中的 `session` cookie 已无法通过新版鉴权；如果继续使用会报 401。请改用邮箱密码或 `new_api_refresh`。
 
 ### 3. 设置 GitHub Environment Secret
 
@@ -80,9 +71,9 @@
 
 **字段说明**：
 
-- `email` + `password`：推荐的浏览器登录方式，登录成功后会自动获取 cookies 与用户标识
-- `cookies`：兼容旧版的 session cookies 登录方式
-- `api_user`：session cookies 登录时用于请求头的 new-api-user 参数；邮箱密码登录可省略
+- `email` + `password`：推荐的新版 New API 登录方式，脚本直接调用 `/api/user/login` 获取 access token
+- `cookies`：新版请提供 `{"new_api_refresh": "..."}`；旧版 `session` cookie 已失效
+- `api_user`：仅旧版 provider 使用；新版 New API 从 access token 中识别用户，可省略
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
 - `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号
 
@@ -92,15 +83,13 @@
 - 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
 - `anyrouter` 与 `agentrouter` 配置已内置，无需填写
 
-如果使用 session cookies 登录，接下来获取 cookies 与 api_user 的值。
-
-通过 F12 工具，切到 Application 面板，拿到 session 的值，最好重新登录下，该值 1 个月有效期，但有可能提前失效，失效后报 401 错误，到时请再重新获取。
+如果使用 cookie 登录，请从浏览器 Application 面板复制 `new_api_refresh` 的值。该 cookie 为 HttpOnly，`document.cookie` 看不到，需要在 Cookies 列表中查找。
 
 ![获取 cookies](./assets/request-session.png)
 
-通过 F12 工具，切到 Network 面板，可以过滤下，只要 Fetch/XHR，找到带 `New-Api-User`，这个值正常是 5 位数，如果是负数或者个位数，正常是未登录。
+新版 AnyRouter 不再需要 `New-Api-User` 请求头；旧版 provider 的 `api_user` 仍然保留兼容。
 
-![获取 api_user](./assets/request-api-user.png)
+脚本会把新版登录产生的 `new_api_refresh` 保存到 `.checkin_state.json`（workflow 已加入缓存），后续运行优先复用登录会话，避免频繁创建新会话；该文件已在 `.gitignore` 中忽略。
 
 ### 5. 启用 GitHub Actions
 
@@ -126,31 +115,44 @@
 
 ## 注意事项
 
-- 请确保每个账号的 cookies 和 API User 都是正确的
+- 新版 AnyRouter 使用 `access_token`，脚本会通过邮箱密码登录自动获取；如果使用 cookie，请使用 `new_api_refresh`
 - 可以在 Actions 页面查看详细的运行日志
 - 支持部分账号失败，只要有账号成功签到，整个任务就不会失败
-- 报 401 错误，请重新获取 cookies，理论 1 个月失效，但有 Bug，详见 [#6](https://github.com/millylee/anyrouter-check-in/issues/6)
+- 报 401 错误，请检查账号是否使用新版登录方式（`email`+`password` 或 `new_api_refresh`）
 - 请求 200，但出现 Error 1040（08004）：Too many connections，官方数据库问题，目前已修复，但遇到几次了，详见 [#7](https://github.com/millylee/anyrouter-check-in/issues/7)
 
 ## 配置示例
 
-### 基础配置（向后兼容）
+### 基础配置（邮箱密码，推荐）
 
-假设你有两个账号需要签到，不指定 provider 时默认使用 anyrouter：
+```json
+[
+  {
+    "name": "我的主账号",
+    "email": "account1@example.com",
+    "password": "account1_password"
+  },
+  {
+    "name": "备用账号",
+    "email": "account2@example.com",
+    "password": "account2_password"
+  }
+]
+```
+
+### 基础配置（new_api_refresh cookie）
 
 ```json
 [
   {
     "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
+      "new_api_refresh": "abc123refresh"
+    }
   },
   {
     "cookies": {
-      "session": "xyz789session"
-    },
-    "api_user": "user456"
+      "new_api_refresh": "xyz789refresh"
+    }
   }
 ]
 ```
@@ -164,10 +166,8 @@
   {
     "name": "AnyRouter 主账号",
     "provider": "anyrouter",
-    "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
+    "email": "account1@example.com",
+    "password": "account1_password"
   },
   {
     "name": "AgentRouter 备用",
@@ -231,16 +231,36 @@
 **字段说明**：
 
 - `domain` (必需)：服务商的域名
-- `login_path` (可选)：登录页面路径，默认为 `/login`（仅在 `bypass_method` 为 `"waf_cookies"` 时使用）
-- `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`
+- `auth_mode` (可选)：`new-api` 或 `legacy`，默认 `legacy`；新版 New API v1.0+ 使用 `new-api`
+- `login_path` (可选)：登录页面路径，默认为 `/login`（仅在需要浏览器获取 WAF cookie 时使用）
+- `login_api_path` (可选)：新版登录接口，默认 `/api/user/login`
+- `refresh_path` (可选)：新版刷新 access token 接口，默认 `/api/user/auth/refresh`
+- `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`（新版为 `/api/user/checkin`）
 - `user_info_path` (可选)：用户信息 API 路径，默认为 `/api/user/self`
-- `api_user_key` (可选)：API 用户标识请求头名称，默认为 `new-api-user`
+- `api_user_key` (可选)：旧版 API 用户标识请求头名称，默认为 `new-api-user`（新版不再使用）
 - `bypass_method` (可选)：WAF 绕过方法
   - `"waf_cookies"`：使用 CloakBrowser 打开浏览器获取 WAF cookies 后再执行签到
   - 不设置或 `null`：直接使用用户 cookies 执行签到（适合无 WAF 保护的网站）
 - `waf_cookie_names` (可选)：绕过 WAF 所需 cookie 的名称列表，`bypass_method` 为 `waf_cookies` 时必须设置
 
-**配置示例**（完整）：
+**配置示例**（新版 New API）：
+
+```json
+{
+  "customrouter": {
+    "domain": "https://custom.example.com",
+    "auth_mode": "new-api",
+    "login_path": "/sign-in",
+    "login_api_path": "/api/user/login",
+    "refresh_path": "/api/user/auth/refresh",
+    "sign_in_path": "/api/user/checkin",
+    "user_info_path": "/api/user/self",
+    "bypass_method": "waf_cookies"
+  }
+}
+```
+
+**配置示例**（旧版兼容）：
 
 ```json
 {
@@ -258,8 +278,9 @@
 **内置配置说明**：
 
 - `anyrouter`：
+  - `auth_mode: "new-api"`（新版 New API v1.0+，使用 `/api/user/login` + Bearer access token）
   - `bypass_method: "waf_cookies"`（需要先获取 WAF cookies，然后执行签到）
-  - `sign_in_path: "/api/user/sign_in"`
+  - `sign_in_path: "/api/user/checkin"`
 - `agentrouter`：
   - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
   - `sign_in_path: null`（查询用户信息时自动签到）
