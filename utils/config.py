@@ -160,6 +160,7 @@ class AccountConfig:
 	api_user: str | None = None
 	provider: str = 'anyrouter'
 	name: str | None = None
+	username: str | None = None
 	email: str | None = None
 	password: str | None = None
 
@@ -174,13 +175,14 @@ class AccountConfig:
 			api_user=data.get('api_user'),
 			provider=provider,
 			name=name if name else None,
+			username=data.get('username'),
 			email=data.get('email'),
 			password=data.get('password'),
 		)
 
 	def has_login_credentials(self) -> bool:
-		"""是否配置了邮箱密码登录"""
-		return bool(self.email and self.password)
+		"""是否配置了用户名/邮箱 + 密码登录"""
+		return bool((self.username or self.email) and self.password)
 
 	def get_display_name(self, index: int) -> str:
 		"""获取显示名称"""
@@ -213,21 +215,21 @@ def load_accounts_config() -> list[AccountConfig] | None:
 				return None
 
 			if 'api_user' not in account_dict:
-				has_login = account_dict.get('email') and account_dict.get('password')
+				has_login = (account_dict.get('username') or account_dict.get('email')) and account_dict.get('password')
 				cookies = account_dict.get('cookies')
 				has_new_api_refresh = isinstance(cookies, dict) and bool(cookies.get('new_api_refresh'))
 				if not has_login and not has_new_api_refresh:
 					print(
 						f'ERROR: Account {i + 1} missing required field (api_user) - '
-						'only email+password or new_api_refresh cookie login can omit it'
+						'only username/email + password or new_api_refresh cookie login can omit it'
 					)
 					return None
 
 			has_cookies = 'cookies' in account_dict and account_dict['cookies']
-			has_login = account_dict.get('email') and account_dict.get('password')
+			has_login = (account_dict.get('username') or account_dict.get('email')) and account_dict.get('password')
 
 			if not has_cookies and not has_login:
-				print(f'ERROR: Account {i + 1} must have either cookies or email+password')
+				print(f'ERROR: Account {i + 1} must have either cookies or username/email + password')
 				return None
 
 			if 'name' in account_dict and not account_dict['name']:

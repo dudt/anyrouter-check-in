@@ -30,11 +30,11 @@
 
 ### 2. 获取账号信息
 
-新版 AnyRouter（New API v1.0+）已经改为 access token 登录，旧的 `session` cookie 不再有效。推荐直接使用邮箱密码登录（脚本会自动调用新版登录接口），或复制新版 `new_api_refresh` cookie。
+新版 AnyRouter（New API v1.0+）已经改为 access token 登录，旧的 `session` cookie 不再有效。推荐直接使用用户名/邮箱 + 密码登录（脚本会自动调用新版登录接口），或复制新版 `new_api_refresh` cookie。
 
 对于每个需要签到的账号，你需要获取其中一种凭据：
 
-1. **邮箱 + 密码**（推荐）：直接填写 `email` 和 `password`，脚本自动登录并获取 access token
+1. **用户名或邮箱 + 密码**（推荐）：填写 `username`（New API 用户名）或 `email`，再填写 `password`，脚本自动登录并获取 access token
 2. **new_api_refresh cookie**：在浏览器登录 anyrouter.top 后，打开开发者工具 (F12) → Application/存储 → Cookies，复制 `new_api_refresh` 的值
 
 > 旧版配置中的 `session` cookie 已无法通过新版鉴权；如果继续使用会报 401。请改用邮箱密码或 `new_api_refresh`。
@@ -71,7 +71,8 @@
 
 **字段说明**：
 
-- `email` + `password`：推荐的新版 New API 登录方式，脚本直接调用 `/api/user/login` 获取 access token
+- `username` + `password`：新版 New API 用户名登录方式
+- `email` + `password`：新版 New API 邮箱登录方式
 - `cookies`：新版请提供 `{"new_api_refresh": "..."}`；旧版 `session` cookie 已失效
 - `api_user`：仅旧版 provider 使用；新版 New API 从 access token 中识别用户，可省略
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`

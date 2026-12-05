@@ -38,6 +38,20 @@ def test_new_api_refresh_cookie_account_can_omit_api_user(monkeypatch):
 	assert accounts[0].cookies == {'new_api_refresh': 'refresh-token'}
 
 
+def test_username_password_account_can_omit_api_user(monkeypatch):
+	monkeypatch.setenv(
+		'ANYROUTER_ACCOUNTS',
+		json.dumps([{'name': '账号1', 'username': 'my_username', 'password': 'my_password'}]),
+	)
+
+	accounts = load_accounts_config()
+
+	assert accounts is not None
+	assert len(accounts) == 1
+	assert accounts[0].username == 'my_username'
+	assert accounts[0].has_login_credentials() is True
+
+
 def test_provider_profile_persistence_can_override_builtin(monkeypatch):
 	monkeypatch.setenv(
 		'PROVIDERS',

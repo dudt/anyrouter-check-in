@@ -536,7 +536,8 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 	resolved_state_key: str | None = None
 	auth_method = None
 	if account.has_login_credentials():
-		assert account.email is not None and account.password is not None
+		login_identifier = account.username or account.email
+		assert login_identifier is not None and account.password is not None
 		if provider_config.auth_mode == 'new-api':
 			state_key = token_state_key(account.provider, account_name)
 			stored_refresh = (load_token_state().get(state_key) or {}).get('new_api_refresh')
@@ -565,7 +566,7 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 				account_name,
 				provider_config,
 				waf_cookies,
-				account.email,
+				login_identifier,
 				account.password,
 			)
 			if not api_login_result:
@@ -582,7 +583,7 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 				account_name,
 				provider_config,
 				account.provider,
-				account.email,
+				login_identifier,
 				account.password,
 			)
 			if browser_login_result:
