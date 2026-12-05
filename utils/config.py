@@ -214,9 +214,12 @@ def load_accounts_config() -> list[AccountConfig] | None:
 
 			if 'api_user' not in account_dict:
 				has_login = account_dict.get('email') and account_dict.get('password')
-				if not has_login:
+				cookies = account_dict.get('cookies')
+				has_new_api_refresh = isinstance(cookies, dict) and bool(cookies.get('new_api_refresh'))
+				if not has_login and not has_new_api_refresh:
 					print(
-						f'ERROR: Account {i + 1} missing required field (api_user) - only email+password login can omit it'
+						f'ERROR: Account {i + 1} missing required field (api_user) - '
+						'only email+password or new_api_refresh cookie login can omit it'
 					)
 					return None
 

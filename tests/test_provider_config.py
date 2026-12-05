@@ -1,6 +1,6 @@
 import json
 
-from utils.config import AppConfig, ProviderConfig
+from utils.config import AppConfig, ProviderConfig, load_accounts_config
 
 
 def test_builtin_provider_profile_persistence_defaults(monkeypatch):
@@ -23,6 +23,19 @@ def test_anyrouter_uses_new_api_auth_defaults(monkeypatch):
 	assert provider.sign_in_path == '/api/user/checkin'
 	assert provider.login_api_path == '/api/user/login'
 	assert provider.refresh_path == '/api/user/auth/refresh'
+
+
+def test_new_api_refresh_cookie_account_can_omit_api_user(monkeypatch):
+	monkeypatch.setenv(
+		'ANYROUTER_ACCOUNTS',
+		json.dumps([{'name': '账号1', 'cookies': {'new_api_refresh': 'refresh-token'}}]),
+	)
+
+	accounts = load_accounts_config()
+
+	assert accounts is not None
+	assert len(accounts) == 1
+	assert accounts[0].cookies == {'new_api_refresh': 'refresh-token'}
 
 
 def test_provider_profile_persistence_can_override_builtin(monkeypatch):
